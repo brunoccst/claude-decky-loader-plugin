@@ -42,6 +42,8 @@ export interface Settings {
   permission_mode: string;
   model: string;
   default_cwd: string;
+  /** "0" stops the Remote Control server from starting at boot. */
+  remote_boot: string;
   permission_modes: string[];
   /** Set when saving worked but the default folder couldn't be created. */
   error?: string;
@@ -70,7 +72,7 @@ export interface Remote {
   key: string;
   name: string;
   cwd: string;
-  status: "starting" | "running" | "question" | "exited";
+  status: "starting" | "running" | "question" | "waiting" | "exited";
   url: string | null;
   question: string | null;
   error: string | null;

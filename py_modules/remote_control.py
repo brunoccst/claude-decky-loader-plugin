@@ -13,9 +13,10 @@ Two kinds are supported:
   a folder from another device;
 * one existing session (`claude --remote-control <name> --resume <id>`).
 
-Both expect a terminal, so they run in a pseudo-terminal. When the CLI asks a
-question there (such as `Enable Remote Control? (y/n)` the first time), the
-question is shown in the plugin and only answered when the user says so.
+Both expect a terminal, so they run in a pseudo-terminal. The server has to
+start at boot with nobody looking, so it answers its own "Enable Remote
+Control?" and trust questions. Any other question, and every question of a
+single session, is shown in the plugin and answered when the user says so.
 
 Kept free of any `decky` import so it can be unit tested on a normal machine.
 """
@@ -26,7 +27,7 @@ import re
 import signal
 import subprocess
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from claude_sessions import PERMISSION_MODES, subprocess_env
 
@@ -42,6 +43,8 @@ _ANSI = re.compile(
 _URL = re.compile(r"https://claude\.ai/code[^\s\x07\x1b'\"<>)\]]*")
 # A question the CLI waits on, such as "Enable Remote Control? (y/n)" or "Trust /home/deck? [y/N]".
 _QUESTION = re.compile(r"(\(y/n\)|\[y/N\]|\[Y/n\])\s*:?\s*$", re.IGNORECASE)
+
+_SERVER_AUTO_YES = re.compile(r"enable remote control\?|\btrust\b", re.IGNORECASE)
 
 Emit = Callable[[str, Dict[str, Any]], Awaitable[None]]
 
@@ -68,7 +71,8 @@ def pending_question(text: str) -> Optional[str]:
 def build_command(claude: str, key: str, name: str, settings: Dict[str, Any]) -> List[str]:
     mode = settings.get("permission_mode") or ""
     if key == SERVER:
-        cmd = [claude, "remote-control", "--name", name]
+        # --spawn skips the question asked in git repositories.
+        cmd = [claude, "remote-control", "--name", name, "--spawn", "same-dir"]
     else:
         cmd = [claude, "--remote-control", name, "--resume", key]
     if mode and mode in PERMISSION_MODES:
@@ -91,6 +95,8 @@ class Remote:
         self.raw = ""
         self.proc: Optional[subprocess.Popen] = None
         self.fd: Optional[int] = None
+        self.auto_answered: Set[str] = set()
+        self.done = asyncio.Event()  # set once the process has exited
 
     def tail(self) -> str:
         return strip_ansi(self.raw)[-TAIL_CHARS:]
@@ -172,6 +178,19 @@ class RemoteManager:
         changed = url != remote.url or question != remote.question
         remote.url = url or remote.url
         remote.question = question
+        if (
+            remote.key == SERVER
+            and question
+            and remote.fd is not None
+            and question not in remote.auto_answered
+            and _SERVER_AUTO_YES.search(question)
+        ):
+            remote.auto_answered.add(question)
+            if self.logger:
+                self.logger.info("answering yes to: %s", question)
+            os.write(remote.fd, b"y\r")
+            question = remote.question = None
+            changed = True
         if remote.status != "exited":
             remote.status = "question" if question else ("running" if remote.url else "starting")
         if changed:
@@ -205,6 +224,7 @@ class RemoteManager:
         if self.logger:
             self.logger.info("remote control %s exited with %s", remote.key, code)
         await self._notify(remote)
+        remote.done.set()
 
     async def _notify(self, remote: Remote) -> None:
         await self.emit(EVENT, remote.to_dict())

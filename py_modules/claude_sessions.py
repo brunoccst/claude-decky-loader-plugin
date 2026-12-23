@@ -23,7 +23,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "permission_mode": "",
     "model": "",
     "default_cwd": "",
-    "remote_server": "",  # "1" keeps the Remote Control server running
+    "remote_boot": "1",  # "0" stops the Remote Control server from starting at boot
 }
 
 # Text Claude Code injects into user turns that isn't something the person typed.
@@ -46,6 +46,32 @@ def claude_home(user_home: str) -> str:
 
 def projects_dir(user_home: str) -> str:
     return os.path.join(claude_home(user_home), "projects")
+
+
+def trust_folder(user_home: str, folder: str) -> bool:
+    """Record `folder` as trusted, as accepting Claude Code's trust dialog does.
+
+    `claude remote-control` has no way to ask; it exits on an untrusted folder.
+    Returns True when the config was changed.
+    """
+    config = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or user_home, ".claude.json")
+    try:
+        with open(config, encoding="utf-8") as fh:
+            data = json.load(fh)
+        mode = os.stat(config).st_mode & 0o777
+    except FileNotFoundError:
+        data, mode = {}, 0o600
+    # A config that can't be read or parsed raises: never overwrite it.
+    project = data.setdefault("projects", {}).setdefault(os.path.realpath(folder), {})
+    if project.get("hasTrustDialogAccepted") is True:
+        return False
+    project["hasTrustDialogAccepted"] = True
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    tmp = config + ".claude-sessions.tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(tmp, config)
+    return True
 
 
 # --------------------------------------------------------------------------- #

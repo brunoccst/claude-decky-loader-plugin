@@ -42,6 +42,44 @@ instead.
 
 After that, the plugin updates itself (see [Updates](#updates)).
 
+## Remote Control at boot, without Decky
+
+The background service can be installed by itself, so Remote Control works
+even when Decky Loader doesn't. In Desktop Mode, open Konsole and run (Bash,
+because the Deck has no PowerShell; no sudo needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/brunoccst/claude-decky-loader-plugin/main/install-service.sh | bash
+```
+
+Claude Code has to be installed and signed in first (see
+[Requirements](#requirements)). You don't need to update the plugin first: the
+service installed this way runs its own copy of the code (in
+`~/.local/share/claude-sessions-standalone`), so an older plugin can't put its
+older service back. Updating the plugin to 0.6.0 or later hands the service
+back to the plugin. Run the command again to get a newer version without Decky.
+
+To remove a service installed this way, in Konsole (Bash):
+
+```bash
+systemctl --user disable --now claude-sessions
+rm -r ~/.config/systemd/user/claude-sessions.service* ~/.local/share/claude-sessions*
+systemctl --user daemon-reload
+```
+
+### Decky is broken
+
+Remote Control keeps running without Decky. To check on it, in Konsole:
+
+```bash
+systemctl --user status claude-sessions
+journalctl --user -u claude-sessions -n 50
+```
+
+The log shows each start, why it stopped and when it tries again. If it says
+you aren't logged in, run `claude`, sign in and exit; it recovers within five
+minutes.
+
 ## How it works
 
 The plugin talks to the Claude Code CLI installed on the same machine, so it
@@ -99,16 +137,23 @@ mode switches and when Decky isn't working.
   `claude --remote-control <title> --resume <id>` in the session's folder.
   The session then shows up in the Claude app under its title. Prompts from
   the Deck are paused for that session until you stop Remote Control.
-- **Start sessions from other devices** in the panel runs `claude remote-control`
-  (server mode) in your default folder. It starts again whenever the Deck
-  boots, until you turn it off, even if Decky doesn't load.
+- **The server** runs `claude remote-control` in your default folder, so you
+  can start new sessions from other devices. It's **on by default**: it starts
+  at every boot, waits for the network, and restarts itself when it exits
+  (after 5 s, 15 s, 30 s, 1 min, then every 5 min).
+  **Start sessions from other devices** in the panel stops it until the next
+  boot; turn **Start at boot** off to keep it off.
 
-Both use the permission mode and model from the plugin settings. The first
-time, Claude Code asks `Enable Remote Control? (y/n)`; the plugin shows the
-question with Yes and No buttons. Remote Control needs a claude.ai login on a
-Pro, Max, Team or Enterprise plan; API keys don't work. Your home folder is
-never saved as trusted, so pick a project folder as the default folder for the
-server, or expect to confirm the trust question each time.
+Both use the permission mode and model from the plugin settings. Remote
+Control needs a claude.ai login on a Pro, Max, Team or Enterprise plan; API
+keys don't work.
+
+So it can start with nobody looking, the server **answers its own startup
+questions**: it says yes to `Enable Remote Control? (y/n)` and marks its
+folder as trusted in `~/.claude.json`. Claude Code never saves your home
+folder as trusted, so if the default folder is empty or your home folder, the
+server uses `~/claude-remote`. A single session's Remote Control still asks in
+the panel.
 
 ## Requirements
 
@@ -132,7 +177,8 @@ server, or expect to confirm the trust question each time.
 | Claude Code CLI path | auto-detect | Full path to the `claude` binary. |
 | Permission mode | Claude Code default | Passed as `--permission-mode`. |
 | Model | Claude Code default | Passed as `--model`, e.g. `opus` or `sonnet`. |
-| Default folder | home folder | Preselected folder for new sessions. |
+| Default folder | home folder | Preselected folder for new sessions, and the Remote Control server's folder. |
+| Start at boot | on | Start the Remote Control server when the Deck turns on. |
 
 ## Updates
 

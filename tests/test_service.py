@@ -42,7 +42,7 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.client.call("list_sessions", [10, ""]), [])
         saved = await self.client.call("set_settings", [{"model": " opus ", "remote_server": "1"}])
         self.assertEqual(saved["model"], "opus")
-        self.assertEqual(saved["remote_server"], "")
+        self.assertNotIn("remote_server", saved)  # unknown keys are ignored
         with open(self.settings_file) as fh:
             self.assertEqual(json.load(fh)["model"], "opus")
         self.assertEqual((await self.client.call("get_settings", {}))["model"], "opus")

@@ -21,8 +21,10 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
+import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +56,22 @@ METHODS = (
 
 NO_CLI = "Claude Code CLI not found. Install it on this device or set its path in settings."
 
+# Seconds to wait before restarting the Remote Control server, by failed attempt.
+BACKOFF = (5, 15, 30, 60, 300)
+STABLE_AFTER = 600  # a run this long starts the backoff over
+ONLINE_HOST = "api.anthropic.com"
+ONLINE_RETRY = 5
+# Server folder when no default folder is set: the home folder can't be trusted.
+REMOTE_FOLDER = "claude-remote"
+
+
+def is_online() -> bool:
+    try:
+        with socket.create_connection((ONLINE_HOST, 443), timeout=5):
+            return True
+    except OSError:
+        return False
+
 
 def socket_path() -> str:
     # Not $XDG_RUNTIME_DIR: Decky's backend may carry another user's value.
@@ -65,7 +83,7 @@ def settings_path(user_home: str) -> str:
 
 
 class Service:
-    def __init__(self, user_home: str, settings_file: str, emit: Emit, logger=None):
+    def __init__(self, user_home: str, settings_file: str, emit: Emit, logger=None, run_dir: str = "", online=is_online):
         self.home = user_home
         self.settings_file = settings_file
         self.emit = emit
@@ -73,6 +91,10 @@ class Service:
         self.settings: Dict[str, Any] = dict(cs.DEFAULT_SETTINGS)
         self.jobs = cs.JobManager(user_home, emit, self.logger)
         self.remotes = rc.RemoteManager(user_home, emit, self.logger)
+        self.online = online
+        # "on"/"off" after Start/Stop. It lives in /run, so a reboot forgets it.
+        self.state_file = os.path.join(run_dir or os.path.dirname(socket_path()), "claude-sessions.remote")
+        self._supervisor: Optional[asyncio.Task] = None
         self._load_settings()
 
     # ------------------------------------------------------------------ #
@@ -80,12 +102,12 @@ class Service:
     # ------------------------------------------------------------------ #
 
     async def start(self) -> None:
-        if self.settings.get("remote_server") == "1":
-            result = await self.start_remote(rc.SERVER)
-            if result.get("error"):
-                self.logger.warning("Remote Control server didn't start: %s", result["error"])
+        state = self._read_state()
+        if state == "on" or (not state and self.settings.get("remote_boot") != "0"):
+            self._supervise()
 
     async def stop(self) -> None:
+        await self._end_supervisor()
         await self.jobs.stop_all()
         await self.remotes.stop_all()
 
@@ -111,8 +133,6 @@ class Service:
 
     async def set_settings(self, settings: dict) -> dict:
         for key in cs.DEFAULT_SETTINGS:
-            if key == "remote_server":  # owned by start_remote / stop_remote
-                continue
             if key in settings and isinstance(settings[key], str):
                 self.settings[key] = settings[key].strip()
         error = None
@@ -247,11 +267,101 @@ class Service:
     # Remote Control
     # ------------------------------------------------------------------ #
 
+    def _read_state(self) -> str:
+        try:
+            with open(self.state_file) as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+
+    def _write_state(self, state: str) -> None:
+        try:
+            with open(self.state_file, "w") as fh:
+                fh.write(state)
+        except OSError as exc:
+            self.logger.warning("couldn't write %s: %s", self.state_file, exc)
+
+    def _server_folder(self) -> str:
+        folder = self.settings.get("default_cwd") or ""
+        if not folder or os.path.realpath(folder) == os.path.realpath(self.home):
+            folder = os.path.join(self.home, REMOTE_FOLDER)
+        return folder
+
+    async def _start_server(self) -> rc.Remote:
+        claude = self._claude()
+        if not claude:
+            raise RuntimeError(NO_CLI)
+        folder = self._server_folder()
+        os.makedirs(folder, exist_ok=True)
+        try:
+            cs.trust_folder(self.home, folder)
+        except Exception as exc:
+            self.logger.warning("couldn't mark %s as trusted: %s", folder, exc)
+        self.logger.info("starting the Remote Control server in %s", folder)
+        return await self.remotes.start(claude, rc.SERVER, "Steam Deck", folder, self.settings)
+
+    def _supervise(self, remote: Optional[rc.Remote] = None) -> None:
+        self._supervisor = asyncio.ensure_future(self._keep_server_running(remote))
+
+    async def _end_supervisor(self) -> None:
+        task, self._supervisor = self._supervisor, None
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _keep_server_running(self, remote: Optional[rc.Remote]) -> None:
+        """Start the server, and start it again whenever it exits, until cancelled."""
+        attempt = 0
+        error = None
+        while True:
+            started = time.monotonic()
+            try:
+                if not remote:
+                    await self._wait_online()
+                    started = time.monotonic()
+                    remote = await self._start_server()
+                    await self.emit(rc.EVENT, remote.to_dict())
+                await remote.done.wait()
+                error = remote.error
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            remote = None
+            if time.monotonic() - started >= STABLE_AFTER:
+                attempt = 0
+            delay = BACKOFF[min(attempt, len(BACKOFF) - 1)]
+            attempt += 1
+            self.logger.warning("Remote Control server stopped, trying again in %ss: %s", delay, error or "no error")
+            await self.emit(rc.EVENT, self._waiting(error))
+            await asyncio.sleep(delay)
+
+    async def _wait_online(self) -> None:
+        loop = asyncio.get_event_loop()
+        waiting = False
+        while not await loop.run_in_executor(None, self.online):
+            if not waiting:
+                waiting = True
+                self.logger.info("waiting for the network")
+                await self.emit(rc.EVENT, self._waiting(None))
+            await asyncio.sleep(ONLINE_RETRY)
+
+    def _waiting(self, error: Optional[str]) -> Dict[str, Any]:
+        """What the panel shows between two runs of the server."""
+        remote = rc.Remote(rc.SERVER, "Steam Deck", self._server_folder())
+        remote.status = "waiting"
+        remote.error = error
+        return remote.to_dict()
+
     async def list_remotes(self) -> list:
         return [r.to_dict() for r in self.remotes.remotes.values() if r.status != "exited"]
 
     async def get_remote(self, key: str):
         remote = self.remotes.remotes.get(key)
+        supervised = self._supervisor and not self._supervisor.done()
+        if key == rc.SERVER and supervised and not self.remotes.get(key):
+            return self._waiting(remote.error if remote else None)
         return remote.to_dict() if remote else None
 
     async def start_remote(self, key: str) -> dict:
@@ -260,19 +370,26 @@ class Service:
         if not claude:
             return {"error": NO_CLI}
         if key == rc.SERVER:
-            name = "Steam Deck"
-            self._make_default_folder()
-            cwd = self.settings.get("default_cwd") or self.home
-            self.settings["remote_server"] = "1"
-            self._save_settings()
-        else:
-            session = cs.get_session(self.home, key, 1)
-            if not session:
-                return {"error": "Session not found."}
-            if self.jobs.running_for(key):
-                return {"error": "Wait for the current prompt to finish first."}
-            name = (session["title"] or "Steam Deck session")[:60]
-            cwd = session["cwd"] or self.home
+            self._write_state("on")
+            running = self.remotes.get(key)
+            if running and self._supervisor and not self._supervisor.done():
+                return {"remote": running.to_dict()}
+            await self._end_supervisor()
+            try:
+                remote = await self._start_server()
+            except Exception as exc:
+                self.logger.exception("start_remote failed")
+                self._supervise()
+                return {"error": str(exc)}
+            self._supervise(remote)
+            return {"remote": remote.to_dict()}
+        session = cs.get_session(self.home, key, 1)
+        if not session:
+            return {"error": "Session not found."}
+        if self.jobs.running_for(key):
+            return {"error": "Wait for the current prompt to finish first."}
+        name = (session["title"] or "Steam Deck session")[:60]
+        cwd = session["cwd"] or self.home
         try:
             remote = await self.remotes.start(claude, key, name, cwd, self.settings)
         except Exception as exc:
@@ -285,8 +402,10 @@ class Service:
 
     async def stop_remote(self, key: str) -> bool:
         if key == rc.SERVER:
-            self.settings["remote_server"] = ""
-            self._save_settings()
+            self._write_state("off")
+            waiting = self._supervisor is not None
+            await self._end_supervisor()
+            return await self.remotes.stop(key) or waiting
         return await self.remotes.stop(key)
 
     # ------------------------------------------------------------------ #
