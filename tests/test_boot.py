@@ -12,6 +12,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "py_modules"))
 
 import claude_sessions as cs  # noqa: E402
+import daemon  # noqa: E402
 import remote_control as rc  # noqa: E402
 import service as svc  # noqa: E402
 
@@ -184,6 +185,28 @@ class TrustTest(unittest.TestCase):
                 self.assertEqual(fh.read(), "{broken")
 
 
+class StandaloneTest(unittest.TestCase):
+    def test_older_plugin_cannot_undo_it_and_newer_one_takes_over(self):
+        src = os.path.join(ROOT, "py_modules")
+        python = "/usr/bin/python3"
+        with tempfile.TemporaryDirectory() as home:
+            self.assertTrue(daemon.sync_files(src, home, python, standalone=True))
+            with open(daemon.dropin_path(home)) as fh:
+                dropin = fh.read()
+            script = os.path.join(daemon.standalone_dir(home), "service.py")
+            self.assertEqual(dropin, f"[Service]\nExecStart=\nExecStart={python} {script}\n")
+            # A 0.5.2 plugin writes only the unit and the usual folder, and the
+            # unit is the same as ours, so the drop-in still decides what runs.
+            with open(daemon.unit_path(home)) as fh:
+                self.assertEqual(
+                    fh.read(), daemon.unit_text(python, os.path.join(daemon.install_dir(home), "service.py"))
+                )
+            # A plugin with this code removes it.
+            self.assertTrue(daemon.sync_files(src, home, python))
+            self.assertFalse(os.path.exists(daemon.dropin_path(home)))
+            self.assertFalse(os.path.exists(daemon.standalone_dir(home)))
+
+
 @unittest.skipIf(os.getuid() == 0, "the installer refuses to run as root")
 class InstallScriptTest(unittest.TestCase):
     def test_installs_into_home(self):
@@ -197,7 +220,7 @@ class InstallScriptTest(unittest.TestCase):
                 ["bash", os.path.join(ROOT, "install-service.sh")], env=env, capture_output=True, text=True, timeout=60
             )
             self.assertEqual(out.returncode, 0, out.stderr)
-            code = os.path.join(home, ".local", "share", "claude-sessions")
+            code = os.path.join(home, ".local", "share", "claude-sessions-standalone")
             self.assertTrue(os.path.exists(os.path.join(code, "service.py")))
             with open(os.path.join(home, "calls")) as fh:
                 calls = fh.read()

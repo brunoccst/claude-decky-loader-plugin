@@ -5,6 +5,12 @@ so the service runs from a copy in `~/.local/share/claude-sessions`. The copy
 is refreshed, and the service restarted, only when the plugin ships different
 code, so a plugin reload doesn't interrupt Remote Control or a running prompt.
 
+`install-service.sh` installs without Decky ("standalone"): the code goes to
+its own folder and a systemd drop-in makes the service run it. Plugins before
+0.6.0 rewrite the unit and the usual folder when they load, but not the
+drop-in, so they can't put their older service back. Newer plugins remove the
+drop-in and take over again.
+
 Kept free of any `decky` import so it can be unit tested on a normal machine.
 """
 
@@ -44,6 +50,34 @@ def unit_text(python: str, script: str) -> str:
     )
 
 
+def standalone_dir(user_home: str) -> str:
+    return install_dir(user_home) + "-standalone"
+
+
+def dropin_path(user_home: str) -> str:
+    return os.path.join(unit_path(user_home) + ".d", "standalone.conf")
+
+
+def dropin_text(python: str, script: str) -> str:
+    # The empty ExecStart= clears the unit's own command.
+    return f"[Service]\nExecStart=\nExecStart={python} {script}\n"
+
+
+def _remove_standalone(user_home: str) -> bool:
+    """Remove what a standalone install added. True when there was a drop-in."""
+    try:
+        os.remove(dropin_path(user_home))
+        found = True
+    except OSError:
+        found = False
+    try:
+        os.rmdir(os.path.dirname(dropin_path(user_home)))
+    except OSError:
+        pass
+    shutil.rmtree(standalone_dir(user_home), ignore_errors=True)
+    return found
+
+
 def find_python() -> Optional[str]:
     # Decky's own Python is a frozen build inside the plugin loader, so the
     # service uses the system interpreter.
@@ -68,15 +102,20 @@ def _write_if_changed(path: str, data: bytes) -> bool:
     return True
 
 
-def sync_files(src_dir: str, user_home: str, python: str) -> bool:
+def sync_files(src_dir: str, user_home: str, python: str, standalone: bool = False) -> bool:
     """Copy the service code and unit file into place. True when anything changed."""
     changed = False
-    dest = install_dir(user_home)
+    dest = standalone_dir(user_home) if standalone else install_dir(user_home)
     for name in FILES:
         with open(os.path.join(src_dir, name), "rb") as fh:
             changed |= _write_if_changed(os.path.join(dest, name), fh.read())
-    text = unit_text(python, os.path.join(dest, "service.py"))
+    text = unit_text(python, os.path.join(install_dir(user_home), "service.py"))
     changed |= _write_if_changed(unit_path(user_home), text.encode())
+    if standalone:
+        dropin = dropin_text(python, os.path.join(dest, "service.py"))
+        changed |= _write_if_changed(dropin_path(user_home), dropin.encode())
+    else:
+        changed |= _remove_standalone(user_home)
     return changed
 
 
@@ -106,7 +145,9 @@ def migrate_settings(old_file: str, new_file: str) -> None:
     shutil.copyfile(old_file, new_file)
 
 
-def install(src_dir: str, user_home: str, logger=None, bus_wait: float = BUS_WAIT) -> Optional[str]:
+def install(
+    src_dir: str, user_home: str, logger=None, bus_wait: float = BUS_WAIT, standalone: bool = False
+) -> Optional[str]:
     """Install, update and start the service. Returns an error message, or None."""
     if os.getuid() == 0:
         return "The plugin backend runs as root, so it can't start a user service."
@@ -114,7 +155,7 @@ def install(src_dir: str, user_home: str, logger=None, bus_wait: float = BUS_WAI
     if not python:
         return "No system Python found for the background service."
     try:
-        changed = sync_files(src_dir, user_home, python)
+        changed = sync_files(src_dir, user_home, python, standalone)
     except OSError as exc:
         return f"Couldn't copy the service files: {exc}"
     # Decky can load plugins at boot before the user's systemd instance is up.
@@ -148,5 +189,6 @@ def uninstall(user_home: str) -> None:
         os.remove(unit_path(user_home))
     except OSError:
         pass
+    _remove_standalone(user_home)
     shutil.rmtree(install_dir(user_home), ignore_errors=True)
     _run(["systemctl", "--user", "daemon-reload"], user_home)

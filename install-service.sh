@@ -29,7 +29,7 @@ import claude_sessions
 import daemon
 
 home = os.path.expanduser("~")
-error = daemon.install(sys.argv[1], home, bus_wait=5)
+error = daemon.install(sys.argv[1], home, bus_wait=5, standalone=True)
 if error:
     sys.exit(error)
 print("Installed. Remote Control now starts at every boot.")

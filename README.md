@@ -53,8 +53,19 @@ curl -fsSL https://raw.githubusercontent.com/brunoccst/claude-decky-loader-plugi
 ```
 
 Claude Code has to be installed and signed in first (see
-[Requirements](#requirements)). If the plugin is installed too, update it to
-0.6.0 or later: an older plugin puts its older service back when it loads.
+[Requirements](#requirements)). You don't need to update the plugin first: the
+service installed this way runs its own copy of the code (in
+`~/.local/share/claude-sessions-standalone`), so an older plugin can't put its
+older service back. Updating the plugin to 0.6.0 or later hands the service
+back to the plugin. Run the command again to get a newer version without Decky.
+
+To remove a service installed this way, in Konsole (Bash):
+
+```bash
+systemctl --user disable --now claude-sessions
+rm -r ~/.config/systemd/user/claude-sessions.service* ~/.local/share/claude-sessions*
+systemctl --user daemon-reload
+```
 
 ### Decky is broken
 
