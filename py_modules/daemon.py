@@ -25,6 +25,9 @@ from claude_sessions import subprocess_env
 UNIT = "claude-sessions.service"
 FILES = ("service.py", "claude_sessions.py", "remote_control.py")
 BUS_WAIT = 60  # seconds
+# A restart waits for the old service to stop, which systemd gives 90 s before
+# killing it. Services before this version hung while the plugin was connected.
+START_TIMEOUT = 120
 
 
 def install_dir(user_home: str) -> str:
@@ -129,9 +132,9 @@ def systemctl_env(user_home: str) -> Dict[str, str]:
     return env
 
 
-def _run(cmd: List[str], user_home: str) -> Tuple[bool, str]:
+def _run(cmd: List[str], user_home: str, timeout: float = 30) -> Tuple[bool, str]:
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=systemctl_env(user_home))
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=systemctl_env(user_home))
     except Exception as exc:
         return False, str(exc)
     return out.returncode == 0, (out.stderr or out.stdout).strip()
@@ -171,15 +174,15 @@ def install(
     ok, err = _run(["systemctl", "--user", "enable", UNIT], user_home)
     if not ok:
         return f"Couldn't enable the background service: {err}"
-    action = "restart" if changed else "start"
-    ok, err = _run(["systemctl", "--user", action, UNIT], user_home)
-    if not ok:
-        return f"Couldn't {action} the background service: {err}"
     # Keep user services running between sessions (such as while switching
     # between Game Mode and Desktop Mode). Not fatal when polkit says no.
     ok, err = _run(["loginctl", "enable-linger"], user_home)
     if not ok and logger:
         logger.info("loginctl enable-linger failed: %s", err)
+    action = "restart" if changed else "start"
+    ok, err = _run(["systemctl", "--user", action, UNIT], user_home, START_TIMEOUT)
+    if not ok:
+        return f"Couldn't {action} the background service: {err}"
     return None
 
 

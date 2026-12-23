@@ -78,6 +78,12 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(end[0]["job"]["status"], "done")
         self.assertEqual(end[0]["job"]["session_id"], "s1")
 
+    async def test_close_with_a_client_connected(self):
+        # Hung on Python 3.12+, so systemd had to kill the service to restart it.
+        await self.client.connect()
+        await asyncio.sleep(0.1)
+        await asyncio.wait_for(self.server.close(), 5)
+
     async def test_client_without_server(self):
         await self.client.close()
         await self.server.close()
