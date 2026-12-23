@@ -456,9 +456,11 @@ class Server:
     async def close(self) -> None:
         if self._server:
             self._server.close()
-            await self._server.wait_closed()
         for writer in list(self.clients):
             writer.close()
+        if self._server:
+            # Since Python 3.12 this waits for every client to be closed.
+            await self._server.wait_closed()
         try:
             os.unlink(self.path)
         except FileNotFoundError:
