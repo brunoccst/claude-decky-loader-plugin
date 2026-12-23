@@ -106,7 +106,7 @@ def migrate_settings(old_file: str, new_file: str) -> None:
     shutil.copyfile(old_file, new_file)
 
 
-def install(src_dir: str, user_home: str, logger=None) -> Optional[str]:
+def install(src_dir: str, user_home: str, logger=None, bus_wait: float = BUS_WAIT) -> Optional[str]:
     """Install, update and start the service. Returns an error message, or None."""
     if os.getuid() == 0:
         return "The plugin backend runs as root, so it can't start a user service."
@@ -119,7 +119,7 @@ def install(src_dir: str, user_home: str, logger=None) -> Optional[str]:
         return f"Couldn't copy the service files: {exc}"
     # Decky can load plugins at boot before the user's systemd instance is up.
     bus = systemctl_env(user_home)["DBUS_SESSION_BUS_ADDRESS"].replace("unix:path=", "")
-    for _ in range(int(BUS_WAIT / 0.5)):
+    for _ in range(int(bus_wait / 0.5)):
         if os.path.exists(bus):
             break
         time.sleep(0.5)

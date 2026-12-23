@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import {
   answerRemote,
   getRemote,
+  getSettings,
   Remote,
   REMOTE_EVENT,
   REMOTE_SERVER,
+  setSettings,
   startRemote,
   stopRemote,
 } from "../backend";
@@ -52,6 +54,8 @@ function statusText(remote: Remote | null): string {
       return "Connected. Open it in the Claude app or at claude.ai/code.";
     case "question":
       return "Claude Code is asking:";
+    case "waiting":
+      return "Not connected. It tries again by itself.";
     case "exited":
       return remote.error ? "Stopped with an error:" : "Stopped.";
   }
@@ -81,7 +85,7 @@ function RemoteDetails({ remote, answer }: { remote: Remote; answer: (text: stri
           {remote.output}
         </pre>
       )}
-      {remote.status === "exited" && remote.error && (
+      {(remote.status === "exited" || remote.status === "waiting") && remote.error && (
         <pre style={{ marginTop: 4, fontSize: 10, color: "#ff8a80", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
           {remote.error}
         </pre>
@@ -93,15 +97,30 @@ function RemoteDetails({ remote, answer }: { remote: Remote; answer: (text: stri
 /** Quick Access panel section for the Remote Control server. */
 export function RemoteServerSection({ disabled }: { disabled: boolean }) {
   const { remote, active, start, stop, answer } = useRemote(REMOTE_SERVER);
+  const [atBoot, setAtBoot] = useState(true);
+  useEffect(() => {
+    getSettings().then((s) => setAtBoot(s.remote_boot !== "0"));
+  }, []);
   return (
     <PanelSection title="Remote Control">
       <PanelSectionRow>
         <ToggleField
           label="Start sessions from other devices"
-          description="Runs Claude Code's Remote Control server in your default folder. It keeps running in Game Mode and after a restart."
+          description="Runs Claude Code's Remote Control server in your default folder (~/claude-remote if that's empty or your home folder). It keeps running in Game Mode and restarts itself."
           checked={active}
           disabled={disabled}
           onChange={(on) => (on ? start() : stop())}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
+          label="Start at boot"
+          description="Starts it every time the Deck turns on, even after you stopped it."
+          checked={atBoot}
+          onChange={(on) => {
+            setAtBoot(on);
+            setSettings({ remote_boot: on ? "1" : "0" });
+          }}
         />
       </PanelSectionRow>
       {remote && (active || remote.error) && (

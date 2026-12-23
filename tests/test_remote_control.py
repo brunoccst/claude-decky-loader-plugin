@@ -36,7 +36,7 @@ class Helpers(unittest.TestCase):
         settings = {"permission_mode": "acceptEdits", "model": "opus"}
         self.assertEqual(
             rc.build_command("claude", rc.SERVER, "Steam Deck", settings),
-            ["claude", "remote-control", "--name", "Steam Deck", "--permission-mode", "acceptEdits", "--model", "opus"],
+            ["claude", "remote-control", "--name", "Steam Deck", "--spawn", "same-dir", "--permission-mode", "acceptEdits", "--model", "opus"],
         )
         self.assertEqual(
             rc.build_command("claude", "abc", "Fix it", {"permission_mode": "bogus"}),
@@ -69,17 +69,27 @@ class ManagerTest(unittest.TestCase):
     def test_question_answer_url_stop(self):
         async def run():
             manager = rc.RemoteManager(self.tmp.name, self._emit)
-            remote = await manager.start(self.claude, rc.SERVER, "Deck", self.tmp.name, {})
+            remote = await manager.start(self.claude, "abc", "Deck", self.tmp.name, {})
             await self._until(lambda: remote.status == "question")
             self.assertEqual(remote.question, "Enable Remote Control? (y/n)")
-            self.assertTrue(await manager.answer(rc.SERVER, "y\r"))
+            self.assertTrue(await manager.answer("abc", "y\r"))
             await self._until(lambda: remote.status == "running")
             self.assertEqual(remote.url, "https://claude.ai/code/session_01ABC?env=1")
-            self.assertEqual(manager.active_keys(), [rc.SERVER])
-            self.assertTrue(await manager.stop(rc.SERVER))
+            self.assertEqual(manager.active_keys(), ["abc"])
+            self.assertTrue(await manager.stop("abc"))
             await self._until(lambda: self.events[-1]["status"] == "exited")
             self.assertIsNone(remote.error)
-            self.assertIsNone(manager.get(rc.SERVER))
+            self.assertIsNone(manager.get("abc"))
+
+        asyncio.run(run())
+
+    def test_server_answers_itself(self):
+        async def run():
+            manager = rc.RemoteManager(self.tmp.name, self._emit)
+            remote = await manager.start(self.claude, rc.SERVER, "Deck", self.tmp.name, {})
+            await self._until(lambda: remote.status == "running")
+            self.assertNotIn("question", [e["status"] for e in self.events])
+            await manager.stop(rc.SERVER)
 
         asyncio.run(run())
 
